@@ -597,7 +597,7 @@
   <span>Data: football-data.org</span>
   <span id="last-updated"></span>
   <a href="#" id="refresh-data-link" style="color:var(--muted,inherit);text-decoration:underline" title="Discard saved data (kept for 8 hours) and reload everything">↻ Refresh data</a>
-  <span style="color:var(--border2)">v1.143</span>
+  <span style="color:var(--border2)">v1.144</span>
 </footer>
 
 <script>
@@ -651,7 +651,7 @@ const ALL_LEAGUES = [
 
   // Spain
   { code: 'AF_ESP_LL',  label: 'La Liga',           flagCode: 'es', provider: 'af', afName: 'La Liga',           afCountry: 'Spain', country: 'Spain', tier: 1 },
-  { code: 'AF_ESP_SD',  label: 'Segunda División',  flagCode: 'es', provider: 'af', afName: 'Segunda Division',  afCountry: 'Spain', country: 'Spain', tier: 2 },
+  { code: 'AF_ESP_SD',  label: 'Segunda División',  flagCode: 'es', provider: 'af', afName: 'Segunda Division',  afAlt: ['Segunda División', 'La Liga 2', 'LaLiga 2', 'LaLiga Hypermotion', 'LaLiga SmartBank'], afCountry: 'Spain', country: 'Spain', tier: 2 },
 
   // Germany
   { code: 'AF_GER_BL',  label: 'Bundesliga',        flagCode: 'de', provider: 'af', afName: 'Bundesliga',    afCountry: 'Germany', country: 'Germany', tier: 1 },
@@ -791,6 +791,7 @@ const rawCache = {};
 /* ── Persistent browser cache (IndexedDB) — keeps league data for 8 hours so
      returning to the page doesn't refetch everything ── */
 const PERSIST_TTL_MS = 8 * 60 * 60 * 1000;
+const PERSIST_VERSION = 2;   // bump to discard everything previously saved in browsers
 const _idbPromise = new Promise(resolve => {
   try {
     const req = indexedDB.open('football-form-cache', 1);
@@ -835,7 +836,7 @@ async function hydrateRawCache() {
     ]);
     const now = Date.now();
     for (const [key, rec] of (entries || [])) {
-      if (!rec || !rec.savedAt || now - rec.savedAt > PERSIST_TTL_MS) { persistDelete(key); continue; }
+      if (!rec || rec.v !== PERSIST_VERSION || !rec.savedAt || now - rec.savedAt > PERSIST_TTL_MS) { persistDelete(key); continue; }
       if (key.startsWith('raw:')) {
         rawCache[key.slice(4)] = { ...rec.data, fetchedAt: rec.savedAt };
       }
@@ -979,7 +980,10 @@ async function fetchCountryLeagues(afCountry, isoCode) {
   return p;
 }
 
-async function resolveAfLeagueId(afName, afCountry, isoCode) {
+// Lower-case and strip accents so "Segunda División" matches "Segunda Division"
+const normLeagueName = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+
+async function resolveAfLeagueId(afName, afCountry, isoCode, afAlt, isTopTier) {
   const key = afCountry + '|' + afName;
   if (afLeagueIdCache[key]) return afLeagueIdCache[key];
   if (_inFlightLeagueId[key]) return _inFlightLeagueId[key];
@@ -987,18 +991,25 @@ async function resolveAfLeagueId(afName, afCountry, isoCode) {
   const p = (async () => {
     try {
       const all = await fetchCountryLeagues(afCountry, isoCode);
-      const nameLow = afName.toLowerCase();
+      const nameLow = normLeagueName(afName);
+      const names = [nameLow, ...(afAlt || []).map(normLeagueName)];
 
-      // Prefer an exact name match, then a fuzzy substring match (either direction),
-      // then fall back to the top-flight "League"-type entry for that country
-      let match = all.find(r => (r.league?.name || '').toLowerCase() === nameLow) || null;
-      if (!match) {
-        match = all.find(r => {
-          const rn = (r.league?.name || '').toLowerCase();
-          return rn.includes(nameLow) || nameLow.includes(rn);
-        }) || null;
+      // Prefer an exact (accent-insensitive) name match on the name or any alias,
+      // then a fuzzy substring match (either direction)
+      let match = null;
+      for (const n of names) {
+        match = all.find(r => normLeagueName(r.league?.name) === n) || null;
+        if (match) break;
       }
       if (!match) {
+        match = all.find(r => {
+          const rn = normLeagueName(r.league?.name);
+          return rn && (rn.includes(nameLow) || nameLow.includes(rn));
+        }) || null;
+      }
+      // Only a top-flight league may fall back to the country's first league — a lower
+      // division doing this would silently show the top league's data instead
+      if (!match && isTopTier) {
         match = all.find(r => r.league?.type === 'League') || all[0] || null;
       }
 
@@ -1023,7 +1034,7 @@ async function fetchAfOddsForLeague(leagueId, season, isPreload) {
   const oddsKey = 'odds:' + leagueId + '_' + season;
   try {
     const saved = await persistGet(oddsKey);
-    if (saved && saved.savedAt && Date.now() - saved.savedAt < PERSIST_TTL_MS && saved.map) return { ...saved.map };
+    if (saved && saved.v === PERSIST_VERSION && saved.savedAt && Date.now() - saved.savedAt < PERSIST_TTL_MS && saved.map) return { ...saved.map };
   } catch { /* fall through to a live fetch */ }
   try {
     const res = await afApiFetch(`/odds?league=${leagueId}&season=${season}`, isPreload);
@@ -1042,14 +1053,14 @@ async function fetchAfOddsForLeague(leagueId, season, isPreload) {
       }
       if (vals.home || vals.draw || vals.away) oddsMap[fixtureId] = vals;
     }
-    if (Object.keys(oddsMap).length) persistPut(oddsKey, { savedAt: Date.now(), map: oddsMap });
+    if (Object.keys(oddsMap).length) persistPut(oddsKey, { v: PERSIST_VERSION, savedAt: Date.now(), map: oddsMap });
   } catch { /* odds are best-effort — a failure here shouldn't block form tables */ }
   return oddsMap;
 }
 
 async function fetchRawApiFootball(leagueDef, asOf, isPreload) {
   const season = seasonYearForDate(asOf);
-  const leagueId = await resolveAfLeagueId(leagueDef.afName, leagueDef.afCountry, leagueDef.flagCode);
+  const leagueId = await resolveAfLeagueId(leagueDef.afName, leagueDef.afCountry, leagueDef.flagCode, leagueDef.afAlt, (leagueDef.tier || 1) === 1);
 
   const standRes = await afApiFetch(`/standings?league=${leagueId}&season=${season}`, isPreload);
   const standingsGroup = standRes.response?.[0]?.league?.standings?.[0] || [];
@@ -1108,7 +1119,7 @@ async function fetchRaw(code, asOf, isPreload = false) {
         const data = await fetchRawApiFootball(leagueDef, asOf, isPreload);
         data.fetchedAt = Date.now();
         rawCache[cacheKey] = data;
-        persistPut('raw:' + cacheKey, { savedAt: data.fetchedAt, data });
+        persistPut('raw:' + cacheKey, { v: PERSIST_VERSION, savedAt: data.fetchedAt, data });
         return rawCache[cacheKey];
       } catch (e) {
         throw new Error(`Could not load data for ${code}: ${e.message}`);
