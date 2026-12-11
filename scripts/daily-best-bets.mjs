@@ -7,6 +7,8 @@
 //   RESEND_KEY   — Resend API key
 //   EMAIL_TO     — recipient email address
 
+import fs from 'node:fs';
+
 const AF_BASE = 'https://v3.football.api-sports.io';
 const AF_KEY  = process.env.AF_KEY;
 
@@ -265,7 +267,7 @@ async function loadLeagueBestBets(leagueDef, asOf) {
     const qualRank = sorted.findIndex(t => t.id === qualTeam.id) + 1;
     const oppRank  = sorted.findIndex(t => t.id === opponent.id) + 1;
     bets.push({
-      league: leagueDef.label,
+      league: `${leagueDef.afCountry} ${leagueDef.label}`,
       home: fix.home ? qualTeam.name : opponent.name,
       away: fix.home ? opponent.name : qualTeam.name,
       isHome: fix.home,
@@ -274,6 +276,7 @@ async function loadLeagueBestBets(leagueDef, asOf) {
       date: fix.date,
       fixtureId: fix.fixtureId,
       leagueId, season,
+      code: leagueDef.code,
     });
   }
   return bets;
@@ -302,6 +305,29 @@ async function fetchOddsForFixtures(leagueId, season, fixtureIds) {
   } catch { return {}; }
 }
 
+// ── Reliability rating (see scripts/build-reliability.mjs → reliability.json) ──
+let RELIABILITY = null;
+try { RELIABILITY = JSON.parse(fs.readFileSync(new URL('../reliability.json', import.meta.url), 'utf8')); }
+catch { console.log('No reliability.json found — emails will not include reliability ratings'); }
+
+const REL_PRIOR_WEIGHT = 6, REL_HIGH = 65, REL_MEDIUM = 50, REL_LIMITED_N = 5;
+const REL_MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+
+function reliabilityFor(code, isoDate) {
+  const lg = RELIABILITY?.leagues?.[code];
+  if (!lg || !isoDate) return null;
+  const mo = new Date(isoDate).getUTCMonth() + 1;
+  let W = 0, N = 0;
+  for (const c of Object.values(lg.months || {})) { W += c.w; N += c.n; }
+  if (N === 0) return null;
+  const prior = W / N;
+  const c = lg.months?.[mo] || { w: 0, n: 0 };
+  const score = Math.round((c.w + REL_PRIOR_WEIGHT * prior) / (c.n + REL_PRIOR_WEIGHT) * 100);
+  const label = score >= REL_HIGH ? 'High' : score >= REL_MEDIUM ? 'Medium' : 'Low';
+  const color = `hsl(${Math.max(0, Math.min(100, score)) * 1.2}, 65%, 38%)`;
+  return { score, label, color, w: c.w, n: c.n, month: REL_MONTHS[mo - 1], seasons: (lg.seasons || []).length, limited: c.n < REL_LIMITED_N };
+}
+
 function formatDate(iso) {
   const d = new Date(iso);
   return d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
@@ -326,6 +352,11 @@ function buildEmailHtml(betsByLeague, dateStr) {
            ${b.odds.home ? `H: ${b.odds.home} ` : ''}${b.odds.draw ? `D: ${b.odds.draw} ` : ''}${b.odds.away ? `A: ${b.odds.away}` : ''}
          </div>`
       : '';
+    const rel = reliabilityFor(b.code, b.date);
+    const relHtml = rel
+      ? `<div style="font-size:12px;color:#888;margin-top:4px">Reliability: <b style="color:${rel.color}">${rel.score}% · ${rel.label}</b>
+           (${rel.n ? `${rel.w}/${rel.n} won in ${rel.month}, ` : ''}last ${rel.seasons} season${rel.seasons === 1 ? '' : 's'}${rel.limited ? ' · limited data' : ''})</div>`
+      : '';
     return `
       <tr>
         <td style="padding:12px;border-bottom:1px solid #eee">
@@ -337,6 +368,7 @@ function buildEmailHtml(betsByLeague, dateStr) {
           <div style="font-size:12px;color:#888;margin-top:2px">
             ${b.league} · Rank #${b.qualRank} vs #${b.oppRank} · +${b.ptsDiff} pts gap · ${formatDate(b.date)}
           </div>
+          ${relHtml}
           ${odds}
         </td>
       </tr>`;
