@@ -597,7 +597,7 @@
   <span>Data: football-data.org</span>
   <span id="last-updated"></span>
   <a href="#" id="refresh-data-link" style="color:var(--muted,inherit);text-decoration:underline" title="Discard saved data (kept for 8 hours) and reload everything">↻ Refresh data</a>
-  <span style="color:var(--border2)">v1.142</span>
+  <span style="color:var(--border2)">v1.143</span>
 </footer>
 
 <script>
@@ -1571,6 +1571,51 @@ function analyticsHtml(bets) {
       </table>
     </div>`;
 
+  // Calendar-month view: the same month from every year combined (e.g. all Novembers)
+  const cm = {};                    // leagueKey -> monthNumber(0-11) -> { wins, withRes, years:Set }
+  const allCm = {};                 // monthNumber -> { wins, withRes }
+  const yearsSeen = new Set();
+  for (const b of bets) {
+    if (!b.fixDay || !b.fix?.result) continue;
+    const yr = b.fixDay.slice(0, 4), mi = parseInt(b.fixDay.slice(5, 7)) - 1, lk = leagueKey(b);
+    yearsSeen.add(yr);
+    const r = b.fix.result, won = b.isHome ? r.hg > r.ag : r.ag > r.hg;
+    if (!cm[lk]) cm[lk] = {};
+    if (!cm[lk][mi]) cm[lk][mi] = { wins: 0, withRes: 0, years: new Set() };
+    cm[lk][mi].withRes++; cm[lk][mi].years.add(yr); if (won) cm[lk][mi].wins++;
+    if (!allCm[mi]) allCm[mi] = { wins: 0, withRes: 0 };
+    allCm[mi].withRes++; if (won) allCm[mi].wins++;
+  }
+  const cmLeagues = Object.keys(cm).sort((a, b) => leagueName(a).localeCompare(leagueName(b)));
+  const cmCell = (c, tip) => (c && c.withRes)
+    ? `<td title="${tip || ''}" style="padding:4px 8px;font-size:12px;text-align:right;font-family:var(--mono);white-space:nowrap">${pctSpan(c.wins, c.withRes)} <span style="opacity:.6">${c.wins}/${c.withRes}</span></td>`
+    : '<td style="padding:4px 8px;font-size:12px;text-align:right;font-family:var(--mono);opacity:.4">–</td>';
+  const cmRowTotal = lk => { const t = { wins: 0, withRes: 0 }; for (const c of Object.values(cm[lk])) { t.wins += c.wins; t.withRes += c.withRes; } return t; };
+  const cmHtml = cmLeagues.length === 0
+    ? '<div style="font-size:12px;color:var(--muted)">No bets with results yet.</div>'
+    : `<div style="overflow-x:auto">
+      <table style="width:100%;border-collapse:collapse">
+        <thead><tr style="border-bottom:1px solid var(--border)">
+          <th style="${thStyleBase};text-align:left">League</th>
+          ${monthNames.map(m => `<th style="${thStyleBase};text-align:right">${m}</th>`).join('')}
+          <th style="${thStyleBase};text-align:right">All</th>
+        </tr></thead>
+        <tbody>
+          ${cmLeagues.map(lk => `<tr>
+            <td style="padding:4px 8px;font-size:12px;color:var(--text);white-space:nowrap">${leagueName(lk)}</td>
+            ${monthNames.map((_, mi) => cmCell(cm[lk][mi], cm[lk][mi] ? 'Years: ' + [...cm[lk][mi].years].sort().join(', ') : '')).join('')}
+            ${cmCell(cmRowTotal(lk))}
+          </tr>`).join('')}
+          <tr style="border-top:1px solid var(--border)">
+            <td style="padding:4px 8px;font-size:12px;color:var(--text);font-weight:600;white-space:nowrap">All leagues</td>
+            ${monthNames.map((_, mi) => cmCell(allCm[mi])).join('')}
+            ${cmCell({ wins: Object.values(allCm).reduce((a, c) => a + c.wins, 0), withRes: Object.values(allCm).reduce((a, c) => a + c.withRes, 0) })}
+          </tr>
+        </tbody>
+      </table>
+    </div>`;
+  const yearsTxt = [...yearsSeen].sort();
+
   // Most reliable summary: list every league / month with a win % above the threshold, best first
   const MIN_PCT = 60, SMALL_SAMPLE = 3;
   const aboveThreshold = cells => cells        // cells: [{ name, c }]
@@ -1646,6 +1691,11 @@ function analyticsHtml(bets) {
     <div style="margin-top:14px">
       <div style="font-size:10px;font-family:var(--mono);letter-spacing:0.06em;text-transform:uppercase;color:var(--muted);margin-bottom:6px">By League &amp; Month · win % (wins/bets with results)</div>
       ${matrixHtml}
+    </div>
+    <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--border2)">
+      <div class="bets-analytics-title">By calendar month · all years combined</div>
+      <div style="font-size:11px;color:var(--muted);font-family:var(--mono);margin-bottom:10px">Win % of best bets with results, with the same month from every year in your date range pooled together${yearsTxt.length ? ` (years covered: ${yearsTxt.join(', ')})` : ''}. Hover a cell to see which years it covers.</div>
+      ${cmHtml}
     </div>
     <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--border2)">
       <div class="bets-analytics-title">Most reliable · highest win %</div>
