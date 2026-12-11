@@ -29,7 +29,7 @@ const LEAGUES = [
   { code: 'AF_ENG_L2',  label: 'League Two',        afName: 'League Two',        afCountry: 'England', isoCode: null },
   { code: 'AF_ENG_NL',  label: 'National League',   afName: 'National League',   afCountry: 'England', isoCode: null },
   { code: 'AF_ESP_LL',  label: 'La Liga',           afName: 'La Liga',           afCountry: 'Spain', isoCode: 'es' },
-  { code: 'AF_ESP_SD',  label: 'Segunda División',  afName: 'Segunda Division',  afCountry: 'Spain', isoCode: 'es' },
+  { code: 'AF_ESP_SD',  label: 'Segunda División',  afName: 'Segunda Division',  afAlt: ['Segunda División', 'La Liga 2', 'LaLiga 2', 'LaLiga Hypermotion', 'LaLiga SmartBank'], afCountry: 'Spain', isoCode: 'es' },
   { code: 'AF_GER_BL',  label: 'Bundesliga',        afName: 'Bundesliga',    afCountry: 'Germany', isoCode: 'de' },
   { code: 'AF_GER_2BL', label: '2. Bundesliga',     afName: '2. Bundesliga', afCountry: 'Germany', isoCode: 'de' },
   { code: 'AF_GER_3L',  label: '3. Liga',           afName: '3. Liga',       afCountry: 'Germany', isoCode: 'de' },
@@ -153,18 +153,28 @@ async function fetchCountryLeagues(afCountry, isoCode) {
   return all;
 }
 
-async function resolveLeagueId(afName, afCountry, isoCode) {
-  const all = await fetchCountryLeagues(afCountry, isoCode);
-  const nameLow = afName.toLowerCase();
+// Lower-case and strip accents so "Segunda División" matches "Segunda Division"
+const normLeagueName = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 
-  let match = all.find(r => (r.league?.name || '').toLowerCase() === nameLow) || null;
-  if (!match) {
-    match = all.find(r => {
-      const rn = (r.league?.name || '').toLowerCase();
-      return rn.includes(nameLow) || nameLow.includes(rn);
-    }) || null;
+async function resolveLeagueId(afName, afCountry, isoCode, afAlt, isTopTier) {
+  const all = await fetchCountryLeagues(afCountry, isoCode);
+  const nameLow = normLeagueName(afName);
+  const names = [nameLow, ...(afAlt || []).map(normLeagueName)];
+
+  let match = null;
+  for (const n of names) {
+    match = all.find(r => normLeagueName(r.league?.name) === n) || null;
+    if (match) break;
   }
   if (!match) {
+    match = all.find(r => {
+      const rn = normLeagueName(r.league?.name);
+      return rn && (rn.includes(nameLow) || nameLow.includes(rn));
+    }) || null;
+  }
+  // Only a top-flight league may fall back to the country's first league — a lower
+  // division doing this would silently report the top league's data instead
+  if (!match && isTopTier) {
     match = all.find(r => r.league?.type === 'League') || all[0] || null;
   }
 
@@ -174,7 +184,8 @@ async function resolveLeagueId(afName, afCountry, isoCode) {
 
 async function loadLeagueBestBets(leagueDef, asOf) {
   const season = seasonYearForDate(asOf);
-  const leagueId = await resolveLeagueId(leagueDef.afName, leagueDef.afCountry, leagueDef.isoCode);
+  const isTopTier = LEAGUES.find(l => l.afCountry === leagueDef.afCountry)?.code === leagueDef.code;
+  const leagueId = await resolveLeagueId(leagueDef.afName, leagueDef.afCountry, leagueDef.isoCode, leagueDef.afAlt, isTopTier);
 
   const standRes = await afFetch(`/standings?league=${leagueId}&season=${season}`);
   const standingsGroup = standRes.response?.[0]?.league?.standings?.[0] || [];
@@ -254,7 +265,7 @@ async function loadLeagueBestBets(leagueDef, asOf) {
     const qualRank = sorted.findIndex(t => t.id === qualTeam.id) + 1;
     const oppRank  = sorted.findIndex(t => t.id === opponent.id) + 1;
     bets.push({
-      league: `${leagueDef.afCountry} ${leagueDef.label}`,
+      league: leagueDef.label,
       home: fix.home ? qualTeam.name : opponent.name,
       away: fix.home ? opponent.name : qualTeam.name,
       isHome: fix.home,
