@@ -331,6 +331,9 @@
       border-left: 2px solid var(--border2); padding-left: 10px;
     }
     .bets-loading { padding: 2rem 0; color: var(--muted); font-size: 13px; display: flex; align-items: center; gap: 8px; }
+    .rel-chip { display: inline-flex; align-items: center; gap: 5px; padding: 1px 7px; border: 1px solid var(--border2);
+      border-radius: 10px; font-family: var(--mono); font-size: 11px; color: var(--muted); white-space: nowrap; cursor: help; }
+    .rel-chip b { font-weight: 600; }
     .bets-empty   { padding: 2rem 0; color: var(--muted); font-size: 13px; }
     .bets-day-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 14px; }
     .day-btn {
@@ -597,7 +600,7 @@
   <span>Data: football-data.org</span>
   <span id="last-updated"></span>
   <a href="#" id="refresh-data-link" style="color:var(--muted,inherit);text-decoration:underline" title="Discard saved data (kept for 8 hours) and reload everything">↻ Refresh data</a>
-  <span style="color:var(--border2)">v1.144</span>
+  <span style="color:var(--border2)">v1.146</span>
 </footer>
 
 <script>
@@ -1438,6 +1441,52 @@ function render(code, data) {
 }
 
 /* ── Bet card HTML builder ── */
+/* ── Reliability rating: how often this kind of bet has won in this league and calendar month
+      over the last 5 completed seasons (data built by scripts/build-reliability.mjs → reliability.json) ── */
+let RELIABILITY = null;
+const REL_PRIOR_WEIGHT = 6;   // small samples are pulled towards the league's overall rate by this many "virtual" bets
+const REL_HIGH = 65, REL_MEDIUM = 50, REL_LIMITED_N = 5;
+const REL_MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+const relColor = p => `hsl(${Math.max(0, Math.min(100, p)) * 1.2}, 70%, 55%)`;
+
+async function loadReliability() {
+  try {
+    const res = await Promise.race([
+      fetch('reliability.json?h=' + Math.floor(Date.now() / 3600000), { cache: 'no-cache' }),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 4000)),
+    ]);
+    if (res.ok) RELIABILITY = await res.json();
+  } catch { /* the rating is optional — the app works without the data file */ }
+}
+
+function reliabilityFor(code, isoDate) {
+  const lg = RELIABILITY?.leagues?.[code];
+  if (!lg || !isoDate) return null;
+  // Use the rating built for the Form setting currently selected (older files only have the last-8 set)
+  const winData = lg.windows?.[formWindow] || (formWindow === 8 && lg.months ? { months: lg.months } : null);
+  if (!winData) return null;
+  const monthsData = winData.months || {};
+  const mo = new Date(isoDate).getUTCMonth() + 1;
+  let W = 0, N = 0;
+  for (const c of Object.values(monthsData)) { W += c.w; N += c.n; }
+  if (N === 0) return null;
+  const prior = W / N;
+  const c = monthsData[mo] || { w: 0, n: 0 };
+  const score = Math.round((c.w + REL_PRIOR_WEIGHT * prior) / (c.n + REL_PRIOR_WEIGHT) * 100);
+  const label = score >= REL_HIGH ? 'High' : score >= REL_MEDIUM ? 'Medium' : 'Low';
+  return { score, label, w: c.w, n: c.n, month: REL_MONTHS[mo - 1], seasons: (lg.seasons || []).length, leaguePct: Math.round(prior * 100), limited: c.n < REL_LIMITED_N };
+}
+
+function reliabilityChipHtml(b) {
+  const r = reliabilityFor(b.code, b.fix?.date);
+  if (!r) return '';
+  const tip = `${r.w} of ${r.n} similar best bets (last-${formWindow} form) won in ${r.month} over the last ${r.seasons} season${r.seasons === 1 ? '' : 's'} `
+    + `(league overall ${r.leaguePct}%). The rating blends the month's record with the league's overall record, `
+    + `so months with few bets lean on the league average.`;
+  return `<span class="rel-chip" title="${tip}">Reliability <b style="color:${relColor(r.score)}">${r.score}%</b> · ${r.label}`
+    + `<span style="opacity:.65">${r.n ? ` ${r.w}/${r.n}` : ''}${r.limited ? ' · limited data' : ''}</span></span>`;
+}
+
 function betCardHtml(b) {
   const homeNameHtml = b.isHome
     ? `<span style="color:#4ade80;font-weight:600">${b.homeTeam.name}</span>`
@@ -1463,6 +1512,7 @@ function betCardHtml(b) {
       <span>· ${b.dateStr}</span>
       ${resultHtml(b.fix, b.qualTeam.id, b.teamMap) || ''}
       ${oddsHtml(b.oddsMap, b.fix?.fixtureId)}
+      ${reliabilityChipHtml(b)}
     </div>
     <div class="bet-right">
       <span class="bet-league">${flagImg(b.flagCode)}${b.leagueLabel}</span>
@@ -2353,7 +2403,7 @@ document.getElementById('refresh-data-link').addEventListener('click', async (e)
   location.reload();
 });
 
-hydrateRawCache().finally(() => {
+Promise.all([hydrateRawCache(), loadReliability()]).finally(() => {
   switchLeague(currentLeague);
   preloadAllLeagues();
 });
