@@ -331,6 +331,12 @@
       border-left: 2px solid var(--border2); padding-left: 10px;
     }
     .bets-loading { padding: 2rem 0; color: var(--muted); font-size: 13px; display: flex; align-items: center; gap: 8px; }
+    .rel-help { margin: 0 0 12px; font-size: 12px; color: var(--muted); line-height: 1.55; }
+    .rel-help summary { cursor: pointer; font-family: var(--mono); font-size: 12px; color: var(--muted); }
+    .rel-help summary:hover { color: var(--text); }
+    .rel-help-body { margin-top: 8px; padding: 10px 12px; background: var(--surface2); border: 1px solid var(--border2); border-radius: var(--radius); }
+    .rel-help-body p { margin: 0 0 8px; }
+    .rel-help-body p:last-child { margin-bottom: 0; }
     .rel-chip { display: inline-flex; align-items: center; gap: 5px; padding: 1px 7px; border: 1px solid var(--border2);
       border-radius: 10px; font-family: var(--mono); font-size: 11px; color: var(--muted); white-space: nowrap; cursor: help; }
     .rel-chip b { font-weight: 600; }
@@ -582,6 +588,10 @@
       whose next fixture is at <strong style="color:#4ade80">HOME</strong> or <strong style="color:#60a5fa">AWAY</strong> against a team in the <strong style="color:var(--text)">bottom 3</strong>.
       Sorted by form points gap, highest first.
     </p>
+    <details class="rel-help" id="rel-help" style="display:none">
+      <summary>ⓘ What is the reliability rating?</summary>
+      <div class="rel-help-body" id="rel-help-body"></div>
+    </details>
     <div class="bets-day-filter" id="bets-day-filter">
       <button type="button" class="day-btn active" data-day="all">Show all</button>
       <button type="button" class="day-btn" data-day="today">Today</button>
@@ -600,7 +610,7 @@
   <span>Data: football-data.org</span>
   <span id="last-updated"></span>
   <a href="#" id="refresh-data-link" style="color:var(--muted,inherit);text-decoration:underline" title="Discard saved data (kept for 8 hours) and reload everything">↻ Refresh data</a>
-  <span style="color:var(--border2)">v1.146</span>
+  <span style="color:var(--border2)">v1.147</span>
 </footer>
 
 <script>
@@ -1457,6 +1467,21 @@ async function loadReliability() {
     ]);
     if (res.ok) RELIABILITY = await res.json();
   } catch { /* the rating is optional — the app works without the data file */ }
+  fillReliabilityHelp();
+}
+
+// Explains the rating on the Best Bets page; only shown once the data file has loaded
+function fillReliabilityHelp() {
+  const box = document.getElementById('rel-help'), body = document.getElementById('rel-help-body');
+  if (!box || !body || !RELIABILITY?.leagues) return;
+  const built = RELIABILITY.generated ? new Date(RELIABILITY.generated).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : null;
+  body.innerHTML = `
+    <p><b>What it shows:</b> how often this kind of best bet has actually won in the same league during the same time of year. It is a track record, not a prediction for this match.</p>
+    <p><b>How it is worked out:</b> for each league, the last 5 completed seasons were replayed match by match. Every game that would have been flagged as a best bet (a top-form team against a bottom-form team, using the Form setting you have selected) is counted as won only if the qualifying team won. A draw or loss counts as not won. Results are grouped by league and calendar month, so a March bet is rated on past Marches in that league.</p>
+    <p><b>The percentage:</b> the month's record is blended with the league's overall record. Months with only a few past bets lean on the league average, so one lucky result can't produce 100%. The small figure beside it (for example <i>12/17</i>) is the raw record: wins out of bets.</p>
+    <p><b>Labels:</b> <b>High</b> is ${REL_HIGH}% or more, <b>Medium</b> is ${REL_MEDIUM}–${REL_HIGH - 1}%, and <b>Low</b> is below ${REL_MEDIUM}%. <b>Limited data</b> means fewer than ${REL_LIMITED_N} past bets in that month, so treat the rating with extra caution.</p>
+    <p><b>Keep in mind:</b> past results don't guarantee future ones, and the ratings only cover seasons your data source provides${built ? ` (data built ${built})` : ''}.</p>`;
+  box.style.display = '';
 }
 
 function reliabilityFor(code, isoDate) {
